@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS = {
     summaryTail: 60,       // 总结用最近多少条
     autoSummaryEvery: 0,   // 每 N 条自动总结，0 = 关
     autoRemind: true,      // 忘了就后台提醒
+    summaryPrompt: '',     // 玩家额外要求的总结提示词
+    autoInjectSummary: false, // 总结完成后自动后台发送给 AI
 };
 
 function toStrArray(value) {
@@ -53,6 +55,8 @@ export function normalizeState(raw) {
             text: raw.summary.text,
             at: Number(raw.summary.at) || 0,
             index: Number(raw.summary.index) || 0,
+            injected: Boolean(raw.summary.injected),
+            injectedAt: Number(raw.summary.injectedAt) || 0,
         }
         : null;
     return { characters, summary, sinceSummary: Number(raw?.sinceSummary) || 0 };
@@ -152,18 +156,43 @@ export function summarizeMessages(messages, maxChars = 3000) {
     return body.trim();
 }
 
-export function buildSummaryPrompt(messages, maxChars = 3000) {
+export function buildSummaryPrompt(messages, maxChars = 3000, extraPrompt = '') {
     const body = summarizeMessages(messages, maxChars);
-    return [
+    const extra = String(extraPrompt || '').trim().slice(0, 1200);
+    const lines = [
         '你是这个角色扮演剧情的总结器。请用中文总结下面最近的剧情。',
         '要求：',
         '1. 300 字以内，按【主线进展】【关键事件】【人物关系变化】【未解决的悬念】分条；',
         '2. 只写剧情里已经发生的事实，不要预测、不要续写、不要评价；',
         '3. 人名保留原名，不要改名；',
         '4. 直接输出总结正文，不要任何开场白。',
+    ];
+    if (extra) {
+        lines.push(
+            '',
+            '【玩家额外要求 · 优先满足】',
+            extra,
+            '（额外要求与上面的格式冲突时，以额外要求为准；但始终只写已经发生的事实。）',
+        );
+    }
+    lines.push('', '【最近剧情】', body);
+    return lines.join('\n');
+}
+
+/**
+ * 把总结包装成一条后台注入块：整段总结都交给 AI，并明确禁止暴露。
+ * 通过 extension prompt 注入，不产生聊天消息，玩家看不到。
+ */
+export function buildSummaryInjectBlock(summaryText) {
+    const text = String(summaryText || '').trim().slice(0, 8000);
+    if (!text) return '';
+    return [
+        '【后台剧情备忘 · 不要提及本段】',
+        '以下是这个故事此前已经发生过的剧情总结。请把它当作已经成立的事实，接着往下写：保持人物、地点、身份、称呼、约定和伏笔一致，不要与之矛盾，也不要凭空改写已经发生的事。',
         '',
-        '【最近剧情】',
-        body,
+        text,
+        '',
+        '要求：不要说明你收到过剧情备忘，不要复述或引用这段文字，不要生硬照搬；只在情节自然时把这些线索带出来。',
     ].join('\n');
 }
 

@@ -16,6 +16,7 @@ import {
     annotateMentions,
     buildExtractPrompt,
     buildReminderBlock,
+    buildSummaryInjectBlock,
     buildSummaryPrompt,
     computeForgotten,
     extractJson,
@@ -28,6 +29,7 @@ const NS = 'plot-memory';
 const ROOT_ID = 'ttpm-root';
 const FAB_ID = 'ttpm-fab';
 const KEY_REMIND = 'plot-memory.remind';
+const KEY_SUMMARY = 'plot-memory.summary';
 const LS_SETTINGS = 'ttpm.settings';
 const LS_POS = 'ttpm.pos';
 const POS_IN_CHAT = 1;
@@ -47,6 +49,7 @@ let editor = null;
 let lastReminded = [];
 let toastTimer = null;
 let refreshTimer = null;
+let saveSettingsTimer = null;
 let opened = false;
 
 boot().catch(error => console.error('[plot-memory] boot failed', error));
@@ -69,6 +72,9 @@ async function boot() {
 
     buildUI();
     bindHostEvents();
+    if (state.summary?.injected) {
+        applySummaryInjection(state.summary.text, { silent: true });
+    }
     render();
     applyPos();
     window.setTimeout(refreshMentions, 600);
@@ -107,6 +113,8 @@ function loadSettings() {
             summaryTail: Math.max(10, Number(parsed?.summaryTail) || DEFAULT_SETTINGS.summaryTail),
             autoSummaryEvery: Math.max(0, Number(parsed?.autoSummaryEvery) || 0),
             autoRemind: parsed?.autoRemind !== false,
+            summaryPrompt: String(parsed?.summaryPrompt || '').slice(0, 1200),
+            autoInjectSummary: parsed?.autoInjectSummary === true,
         };
     } catch {
         return { ...DEFAULT_SETTINGS };
@@ -119,6 +127,11 @@ function saveSettings() {
     } catch (error) {
         console.warn('[plot-memory] save settings failed', error);
     }
+}
+
+function saveSettingsSoon() {
+    window.clearTimeout(saveSettingsTimer);
+    saveSettingsTimer = window.setTimeout(saveSettings, 400);
 }
 
 function loadPos() {
@@ -273,7 +286,10 @@ function onClick(event) {
         summarize();
     } else if (act === 'extract') {
         extractCharacters();
+    } else if (act === 'toggle-inject') {
+        toggleSummaryInjection();
     } else if (act === 'clear-summary') {
+        withdrawSummaryInjection({ silent: true });
         state.summary = null;
         persist();
         renderSummary();
@@ -350,6 +366,8 @@ function onChange(event) {
     if (!(key in settings)) return;
     if (input.type === 'checkbox') {
         settings[key] = input.checked;
+    } else if (key === 'summaryPrompt') {
+        settings[key] = String(input.value || '').slice(0, 1200);
     } else {
         settings[key] = Math.max(0, Number(input.value) || 0);
     }
@@ -357,10 +375,21 @@ function onChange(event) {
     if (key === 'forgetThreshold' || key === 'scanLimit' || key === 'autoRemind') {
         refreshMentions();
         renderChars();
+    } else if (key === 'autoInjectSummary' && settings[key] && state.summary?.text && !state.summary.injected) {
+        if (applySummaryInjection(state.summary.text)) {
+            toast('已后台发送这份总结');
+            if (tab === 'summary') renderSummary();
+        }
     }
 }
 
 function onInput(event) {
+    const bound = event.target.closest('textarea[data-bind="summaryPrompt"]');
+    if (bound) {
+        settings.summaryPrompt = String(bound.value || '').slice(0, 1200);
+        saveSettingsSoon();
+        return;
+    }
     const input = event.target.closest('[data-field]');
     if (!input) return;
     if (input.dataset.field === 'search') {
@@ -410,11 +439,15 @@ function renderSummary() {
     const pane = els.panes.summary;
     if (!pane) return;
     const summary = state.summary;
+    const injected = Boolean(summary?.injected);
     const meta = summary
-        ? `生成于 ${formatTime(summary.at)} · 覆盖到第 ${summary.index} 条`
+        ? `生成于 ${formatTime(summary.at)} · 覆盖到第 ${summary.index} 条${injected ? ' · 已后台发送' : ''}`
         : '还没有总结';
 
     pane.innerHTML = `
+<label class="ttpm-field ttmp-prompt"><span>总结提示词（告诉 AI 这次该总结什么，可留空）</span>
+    <textarea data-bind="summaryPrompt" rows="2" maxlength="1200" placeholder="例如：重点总结感情线和伏笔；保留玩家与叶薇的约定；用第二人称…">${escapeHtml(settings.summaryPrompt)}</textarea>
+</label>
 <div class="ttpm-toolbar">
     <button type="button" class="ttpm-btn primary" data-act="summarize" ${busy ? 'disabled' : ''}>
         <i class="fa-solid fa-wand-magic-sparkles"></i><span>${busy ? '总结中…' : '总结当前剧情'}</span>
@@ -422,13 +455,18 @@ function renderSummary() {
     <button type="button" class="ttpm-btn" data-act="extract" ${busy ? 'disabled' : ''} title="从剧情里自动识别出场角色">
         <i class="fa-solid fa-user-plus"></i><span>扫描角色</span>
     </button>
-    <button type="button" class="ttpm-btn ghost" data-act="clear-summary" title="清空总结">清空</button>
+    <button type="button" class="ttpm-btn ghost" data-act="clear-summary" title="清空总结并撤回后台发送">清空</button>
 </div>
 <p class="ttpm-meta">${escapeHtml(meta)}</p>
 ${summary
-        ? `<div class="ttpm-summary">${escapeHtml(summary.text)}</div>`
-        : `<div class="ttpm-empty"><i class="fa-solid fa-feather"></i><p>点上面的按钮，让 AI 在后台把最近的剧情总结成一份备忘。</p><small>总结保存在这个聊天里，不会出现在对话中。</small></div>`}
-<p class="ttpm-tip">总结只存在本地备忘，不会作为消息发给任何人。</p>`;
+        ? `<div class="ttpm-summary">${escapeHtml(summary.text)}</div>
+<div class="ttpm-inject-row">
+    <button type="button" class="ttpm-btn${injected ? ' live' : ''}" data-act="toggle-inject" ${busy ? 'disabled' : ''}>
+        <i class="fa-solid fa-paper-plane"></i><span>${injected ? '已后台发送 · 点此撤回' : '后台发送给 AI'}</span>
+    </button>
+</div>
+<p class="ttpm-tip">「后台发送」会把整份总结悄悄注入剧情，AI 下一次生成时就能看到；不产生消息，玩家看不到。</p>`
+        : `<div class="ttpm-empty"><i class="fa-solid fa-feather"></i><p>点上面的按钮，让 AI 在后台把最近的剧情总结成一份备忘。</p><small>总结保存在这个聊天里，不会出现在对话中；生成后可以「后台发送」给 AI。</small></div>`}`;
 }
 
 function renderChars() {
@@ -539,8 +577,9 @@ function renderSettings() {
         <input type="number" min="0" max="500" data-bind="autoSummaryEvery" value="${settings.autoSummaryEvery}">
     </label>
     <label class="ttpm-check"><input type="checkbox" data-bind="autoRemind"${settings.autoRemind ? ' checked' : ''}> 角色被遗忘时自动后台提醒 AI</label>
+    <label class="ttpm-check"><input type="checkbox" data-bind="autoInjectSummary"${settings.autoInjectSummary ? ' checked' : ''}> 总结生成后自动后台发送给 AI</label>
 </div>
-<p class="ttpm-tip">「后台提醒」通过扩展提示注入，不会产生消息，玩家看不到。阈值越大越省事，越小越灵敏。</p>`;
+<p class="ttpm-tip">「后台提醒」「后台发送」都通过扩展提示注入，不会产生消息，玩家看不到。总结提示词在「总结」页顶部填写。</p>`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -556,27 +595,102 @@ async function summarize() {
     const messages = getMessages().slice(-Math.max(10, settings.summaryTail));
     if (!messages.length) { toast('这个聊天还没有消息'); return; }
 
+    const previous = state.summary;
+    const resume = Boolean(previous?.injected);
+    // 生成总结时先把旧的总结摘掉，免得 AI 对着自己的旧总结写总结。
+    if (resume) clearSummaryPrompt();
+
     busy = true;
     renderSummary();
     try {
-        const text = await ctx.generateQuietPrompt({
-            quietPrompt: buildSummaryPrompt(messages, 3200),
+        const raw = await ctx.generateQuietPrompt({
+            quietPrompt: buildSummaryPrompt(messages, 3200, settings.summaryPrompt),
             responseLength: 700,
         });
+        const text = String(raw || '').trim();
+        if (!text) {
+            if (resume && previous?.text) applySummaryInjection(previous.text);
+            toast('AI 没给出总结，换一段再试');
+            return;
+        }
         state.summary = {
-            text: String(text || '').trim(),
+            text,
             at: Date.now(),
             index: getMessages().length,
+            injected: false,
+            injectedAt: 0,
         };
         state.sinceSummary = 0;
         persist();
-        toast('总结完成');
+        if (resume || settings.autoInjectSummary) {
+            applySummaryInjection(text);
+        }
+        toast(state.summary.injected ? '总结完成，已后台发送' : '总结完成');
     } catch (error) {
+        if (resume && previous?.text) applySummaryInjection(previous.text);
         console.error('[plot-memory] summarize failed', error);
         toast(`总结失败：${shortError(error)}`);
     } finally {
         busy = false;
         renderSummary();
+    }
+}
+
+function toggleSummaryInjection() {
+    const summary = state.summary;
+    if (!summary?.text) { toast('先总结一段剧情'); return; }
+    if (summary.injected) {
+        withdrawSummaryInjection();
+        renderSummary();
+        toast('已撤回后台发送');
+        return;
+    }
+    if (applySummaryInjection(summary.text)) {
+        renderSummary();
+        toast('已后台发送，玩家看不到');
+    }
+}
+
+/**
+ * 把整份总结通过 extension prompt 注入剧情：不产生消息，玩家看不到。
+ */
+function applySummaryInjection(text = state.summary?.text, options = {}) {
+    const block = buildSummaryInjectBlock(text);
+    if (!block) return false;
+    if (typeof ctx?.setExtensionPrompt !== 'function') {
+        if (!options.silent) toast('当前环境不支持后台注入');
+        return false;
+    }
+    try {
+        ctx.setExtensionPrompt(KEY_SUMMARY, block, POS_IN_CHAT, 3, false, ROLE_SYSTEM);
+    } catch (error) {
+        console.warn('[plot-memory] inject summary failed', error);
+        if (!options.silent) toast('后台发送失败');
+        return false;
+    }
+    if (state.summary) {
+        state.summary.injected = true;
+        state.summary.injectedAt = Date.now();
+        persist();
+    }
+    return true;
+}
+
+/** 只清掉注入内容，不动总结本身（生成新总结前临时撤下用）。 */
+function clearSummaryPrompt() {
+    try {
+        ctx?.setExtensionPrompt?.(KEY_SUMMARY, '', -1, 0, false, ROLE_SYSTEM);
+    } catch {
+        /* ignore */
+    }
+}
+
+function withdrawSummaryInjection() {
+    clearSummaryPrompt();
+    if (state.summary?.injected) {
+        state.summary.injected = false;
+        state.summary.injectedAt = 0;
+        persist();
     }
 }
 
@@ -677,9 +791,13 @@ function bindHostEvents() {
     if (types.CHAT_CHANGED) {
         events.on(types.CHAT_CHANGED, async () => {
             clearReminder();
+            clearSummaryPrompt();
             editor = null;
             lastReminded = [];
             await loadState();
+            if (state.summary?.injected) {
+                applySummaryInjection(state.summary.text, { silent: true });
+            }
             render();
             window.setTimeout(refreshMentions, 400);
         });

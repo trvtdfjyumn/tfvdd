@@ -266,6 +266,36 @@
     overflow-y: auto;
 }
 
+#ttpm-root .ttpm-prompt {
+    margin-bottom: 8px;
+}
+
+#ttpm-root .ttpm-prompt textarea {
+    min-height: 44px;
+    max-height: 130px;
+    line-height: 1.55;
+}
+
+#ttpm-root .ttpm-inject-row {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+#ttpm-root .ttpm-inject-row .ttpm-btn {
+    flex: 1;
+}
+
+#ttpm-root .ttpm-btn.live {
+    border-color: rgba(120, 200, 140, 0.55);
+    background: rgba(120, 200, 140, 0.12);
+    color: #8fd6a4;
+}
+
+#ttpm-root .ttpm-btn.live:hover {
+    background: rgba(120, 200, 140, 0.2);
+}
+
 /* ---- 空状态 ---- */
 
 #ttpm-root .ttpm-empty {
