@@ -550,3 +550,131 @@
     opacity: 1;
     transform: translate(-50%, 0);
 }
+
+/* ---- 档案管理 ---- */
+
+#ttpm-root .ttpm-badge.live {
+    border-color: rgba(120, 200, 140, 0.55);
+    color: #8fd6a4;
+}
+
+#ttpm-root .ttpm-badge.src {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.6;
+}
+
+#ttpm-root .ttpm-archive {
+    padding: 9px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+#ttpm-root .ttpm-archive-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+#ttpm-root .ttpm-archive-head b {
+    font-size: 13px;
+}
+
+#ttpm-root .ttpm-archive-date {
+    margin-left: auto;
+    font-size: 10px;
+    opacity: 0.5;
+}
+
+#ttpm-root .ttpm-archive-meta {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 5px;
+}
+
+#ttpm-root .ttpm-archive-preview {
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    line-height: 1.6;
+    opacity: 0.72;
+    word-break: break-word;
+}
+
+#ttpm-root .ttpm-archive-actions {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 7px;
+}
+
+#ttpm-root .ttpm-archive-body {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 11.5px;
+    line-height: 1.7;
+    word-break: break-word;
+}
+
+#ttpm-root .ttpm-archive-body h4 {
+    margin: 8px 0 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    opacity: 0.6;
+}
+
+#ttpm-root .ttpm-archive-body h4:first-child {
+    margin-top: 0;
+}
+
+#ttpm-root .ttpm-archive-body .ttpm-summary {
+    margin-top: 0;
+    max-height: 34vh;
+}
+
+#ttpm-root .ttpm-archive-char {
+    margin-top: 5px;
+    padding: 6px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.02);
+}
+
+#ttpm-root .ttpm-archive-char b {
+    font-size: 12px;
+}
+
+#ttpm-root .ttpm-pick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 180px;
+    overflow-y: auto;
+    padding: 6px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.2);
+}
+
+#ttpm-root .ttpm-pick {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+}
+
+#ttpm-root .ttpm-pick input {
+    accent-color: var(--SmartThemeQuoteColor, #c9a45c);
+}
+
+#ttpm-root .ttpm-pick em {
+    font-style: normal;
+    font-size: 9.5px;
+    opacity: 0.55;
+    margin-left: auto;
+}

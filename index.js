@@ -14,6 +14,7 @@ import {
     CATEGORIES,
     DEFAULT_SETTINGS,
     annotateMentions,
+    buildArchiveBlock,
     buildExtractPrompt,
     buildReminderBlock,
     buildSummaryInjectBlock,
@@ -21,6 +22,7 @@ import {
     computeForgotten,
     extractJson,
     mergeCharacters,
+    normalizeArchive,
     normalizeCharacter,
     normalizeState,
 } from './lib.js';
@@ -30,8 +32,10 @@ const ROOT_ID = 'ttpm-root';
 const FAB_ID = 'ttpm-fab';
 const KEY_REMIND = 'plot-memory.remind';
 const KEY_SUMMARY = 'plot-memory.summary';
+const KEY_ARCHIVE = 'plot-memory.archive';
 const LS_SETTINGS = 'ttpm.settings';
 const LS_POS = 'ttpm.pos';
+const LS_ARCHIVES = 'ttpm.archives';
 const POS_IN_CHAT = 1;
 const ROLE_SYSTEM = 0;
 
@@ -50,6 +54,9 @@ let lastReminded = [];
 let toastTimer = null;
 let refreshTimer = null;
 let saveSettingsTimer = null;
+let archives = [];
+let archiveEditor = null;
+let expandedArchiveId = null;
 let opened = false;
 
 boot().catch(error => console.error('[plot-memory] boot failed', error));
@@ -69,11 +76,15 @@ async function boot() {
     settings = loadSettings();
     pos = loadPos();
     await loadState();
+    archives = loadArchives();
 
     buildUI();
     bindHostEvents();
     if (state.summary?.injected) {
         applySummaryInjection(state.summary.text, { silent: true });
+    }
+    if (state.injectedArchiveId) {
+        applyArchiveInjection({ silent: true });
     }
     render();
     applyPos();
@@ -157,6 +168,34 @@ function savePos() {
     }
 }
 
+/* ------------------------------------------------------------------ *
+ * 档案库（本机全局，跨聊天可用）
+ * ------------------------------------------------------------------ */
+
+function loadArchives() {
+    try {
+        const raw = window.localStorage.getItem(LS_ARCHIVES);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.map(item => normalizeArchive(item)).filter(Boolean);
+    } catch (error) {
+        console.warn('[plot-memory] load archives failed', error);
+        return [];
+    }
+}
+
+function saveArchives() {
+    try {
+        window.localStorage.setItem(LS_ARCHIVES, JSON.stringify(archives));
+        return true;
+    } catch (error) {
+        console.warn('[plot-memory] save archives failed', error);
+        toast('档案保存失败：本机存储可能已满');
+        return false;
+    }
+}
+
 async function loadState() {
     state = normalizeState(readChatMeta());
     if (!readChatMeta()) persist();
@@ -189,6 +228,7 @@ function persist() {
         characters: state.characters,
         summary: state.summary,
         sinceSummary: state.sinceSummary,
+        injectedArchiveId: state.injectedArchiveId || null,
     });
 }
 
@@ -231,11 +271,13 @@ function buildUI() {
     <nav class="ttpm-tabs">
         <button type="button" data-tab="summary">总结</button>
         <button type="button" data-tab="chars">角色</button>
+        <button type="button" data-tab="archive">档案</button>
         <button type="button" data-tab="settings">设置</button>
     </nav>
     <div class="ttpm-panes">
         <section class="ttpm-pane" data-pane="summary"></section>
         <section class="ttpm-pane" data-pane="chars"></section>
+        <section class="ttpm-pane" data-pane="archive"></section>
         <section class="ttpm-pane" data-pane="settings"></section>
     </div>
 </div>`;
@@ -246,6 +288,7 @@ function buildUI() {
     els.panes = {
         summary: root.querySelector('[data-pane="summary"]'),
         chars: root.querySelector('[data-pane="chars"]'),
+        archive: root.querySelector('[data-pane="archive"]'),
         settings: root.querySelector('[data-pane="settings"]'),
     };
 
@@ -294,6 +337,23 @@ function onClick(event) {
         persist();
         renderSummary();
         toast('已清空总结');
+    } else if (act === 'archive-new' || act === 'archive-save-current') {
+        openArchiveEditor('new');
+    } else if (act === 'archive-editor-cancel') {
+        archiveEditor = null;
+        renderArchives();
+    } else if (act === 'archive-view') {
+        expandedArchiveId = expandedArchiveId === id ? null : id;
+        renderArchives();
+    } else if (act === 'archive-inject') {
+        toggleArchiveInjection(id);
+    } else if (act === 'archive-restore') {
+        restoreArchive(id);
+    } else if (act === 'archive-edit') {
+        const archive = archives.find(item => item.id === id);
+        if (archive) openArchiveEditor('edit', archive);
+    } else if (act === 'archive-delete') {
+        deleteArchive(id);
     } else if (act === 'add') {
         editor = { mode: 'new', draft: normalizeCharacter({ name: '新角色' }) };
         renderChars();
@@ -325,6 +385,12 @@ function onClick(event) {
 }
 
 function onSubmit(event) {
+    const archiveForm = event.target.closest('form[data-act="archive-form"]');
+    if (archiveForm) {
+        event.preventDefault();
+        saveArchiveEditor(archiveForm);
+        return;
+    }
     const form = event.target.closest('form[data-act="editor-form"]');
     if (!form) return;
     event.preventDefault();
@@ -432,6 +498,7 @@ function render() {
     }
     if (tab === 'summary') renderSummary();
     else if (tab === 'chars') renderChars();
+    else if (tab === 'archive') renderArchives();
     else renderSettings();
 }
 
@@ -455,6 +522,7 @@ function renderSummary() {
     <button type="button" class="ttpm-btn" data-act="extract" ${busy ? 'disabled' : ''} title="从剧情里自动识别出场角色">
         <i class="fa-solid fa-user-plus"></i><span>扫描角色</span>
     </button>
+    <button type="button" class="ttpm-btn ghost" data-act="archive-save-current" title="把当前总结和人物存进档案">存为档案</button>
     <button type="button" class="ttpm-btn ghost" data-act="clear-summary" title="清空总结并撤回后台发送">清空</button>
 </div>
 <p class="ttpm-meta">${escapeHtml(meta)}</p>
@@ -580,6 +648,355 @@ function renderSettings() {
     <label class="ttpm-check"><input type="checkbox" data-bind="autoInjectSummary"${settings.autoInjectSummary ? ' checked' : ''}> 总结生成后自动后台发送给 AI</label>
 </div>
 <p class="ttpm-tip">「后台提醒」「后台发送」都通过扩展提示注入，不会产生消息，玩家看不到。总结提示词在「总结」页顶部填写。</p>`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 档案管理（总结 + 人物，可在以后引用或恢复）
+ * ------------------------------------------------------------------ */
+
+function currentChatLabel() {
+    try {
+        const id = ctx?.getCurrentChatId?.() || ctx?.chatId || '';
+        return String(id).slice(0, 60);
+    } catch {
+        return '';
+    }
+}
+
+function archivePicks(archive) {
+    const list = [];
+    const seen = new Set();
+    const add = character => {
+        if (!character) return;
+        const normalized = normalizeCharacter(character);
+        if (!normalized) return;
+        const key = normalized.name.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push(normalized);
+    };
+    if (archive) {
+        for (const item of archive.characters || []) add(item);
+    }
+    for (const item of state.characters || []) add(item);
+    return list;
+}
+
+function defaultArchiveName() {
+    const now = new Date();
+    const pad = number => String(number).padStart(2, '0');
+    return `剧情档案 ${now.getMonth() + 1}月${now.getDate()}日 ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+function openArchiveEditor(mode, archive = null) {
+    const picks = archivePicks(archive);
+    const selected = new Set();
+    if (mode === 'edit' && archive) {
+        const names = new Set(archive.characters.map(item => item.name.toLowerCase()));
+        for (const character of picks) {
+            if (names.has(character.name.toLowerCase())) selected.add(character.id);
+        }
+    } else {
+        for (const character of picks) selected.add(character.id);
+    }
+    const summary = mode === 'edit' ? (archive?.summary || null) : (state.summary || null);
+    archiveEditor = {
+        mode,
+        draft: {
+            id: archive?.id || '',
+            name: archive?.name || defaultArchiveName(),
+            note: archive?.note || '',
+            includeSummary: Boolean(summary?.text),
+            summaryText: summary?.text || '',
+            selectedIds: selected,
+            picks,
+            summaryAt: summary?.at || 0,
+            summaryIndex: summary?.index || 0,
+            sourceChat: archive?.sourceChat || currentChatLabel(),
+            createdAt: archive?.createdAt || Date.now(),
+        },
+    };
+    tab = 'archive';
+    render();
+}
+
+function saveArchiveEditor(form) {
+    if (!archiveEditor) return;
+    const data = new FormData(form);
+    const name = String(data.get('archiveName') || '').trim().slice(0, 60);
+    const note = String(data.get('archiveNote') || '').trim().slice(0, 400);
+    const includeSummary = data.get('includeSummary') === 'on';
+    const summaryText = String(data.get('archiveSummary') || '').trim();
+    if (!name) {
+        toast('档案名不能空着');
+        return;
+    }
+    if (includeSummary && !summaryText) {
+        toast('勾选了总结，但总结内容是空的');
+        return;
+    }
+    const selectedIds = new Set((data.getAll('archiveChars') || []).map(String));
+    const characters = archiveEditor.draft.picks
+        .filter(item => selectedIds.has(item.id))
+        .map(item => normalizeCharacter(item))
+        .filter(Boolean);
+    if (!(includeSummary && summaryText) && !characters.length) {
+        toast('档案里至少要有一段总结或一个人物');
+        return;
+    }
+    const now = Date.now();
+    const record = normalizeArchive({
+        id: archiveEditor.draft.id || undefined,
+        name,
+        note,
+        summary: includeSummary
+            ? {
+                text: summaryText,
+                at: archiveEditor.draft.summaryAt || now,
+                index: archiveEditor.draft.summaryIndex || 0,
+            }
+            : null,
+        characters,
+        sourceChat: archiveEditor.draft.sourceChat,
+        createdAt: archiveEditor.draft.createdAt,
+        updatedAt: now,
+    }, now);
+    const index = archives.findIndex(item => item.id === record.id);
+    if (index >= 0) archives[index] = record;
+    else archives.unshift(record);
+    if (!saveArchives()) {
+        archives = loadArchives();
+        return;
+    }
+    archiveEditor = null;
+    if (state.injectedArchiveId === record.id) {
+        applyArchiveInjection({ silent: true });
+    }
+    render();
+    toast(index >= 0 ? '档案已更新' : '已存为档案');
+}
+
+function renderArchives() {
+    const pane = els.panes.archive;
+    if (!pane) return;
+    if (archiveEditor) {
+        pane.innerHTML = renderArchiveEditor();
+        return;
+    }
+    const list = archives.map(archive => renderArchiveCard(archive)).join('');
+    pane.innerHTML = `
+<div class="ttpm-toolbar">
+    <button type="button" class="ttpm-btn primary" data-act="archive-new"><i class="fa-solid fa-folder-plus"></i><span>新建档案</span></button>
+    <button type="button" class="ttpm-btn ghost" data-act="archive-save-current" title="把当前总结和所有角色存为档案">当前总结存为档案</button>
+</div>
+<p class="ttpm-meta">共 ${archives.length} 份档案 · 存在本机，换聊天也能用</p>
+<div class="ttpm-list">
+    ${list || `<div class="ttpm-empty"><i class="fa-solid fa-folder-open"></i><p>还没有档案</p><small>点「新建档案」，可以把当前的剧情总结和人物一起保存下来；以后可以后台引用给 AI，也可以恢复到当前。</small></div>`}
+</div>
+<p class="ttpm-tip">档案独立保存在本机，切换聊天或刷新页面都还在。「后台引用」会把整份档案悄悄注入给 AI；「恢复到当前」会替换当前总结并合并档案里的人物。</p>`;
+}
+
+function renderArchiveEditor() {
+    const draft = archiveEditor.draft;
+    const charPicks = (draft.picks || []).map(character => `
+    <label class="ttpm-pick">
+        <input type="checkbox" name="archiveChars" value="${escapeAttr(character.id)}"${draft.selectedIds.has(character.id) ? ' checked' : ''}>
+        <span>${escapeHtml(character.name)}</span>
+        <em>${escapeHtml(character.category)}</em>
+    </label>`).join('');
+    return `
+<form class="ttpm-editor" data-act="archive-form">
+    <label class="ttpm-field"><span>档案名称</span>
+        <input name="archiveName" value="${escapeAttr(draft.name)}" maxlength="60" required>
+    </label>
+    <label class="ttpm-field"><span>备注（可选）</span>
+        <input name="archiveNote" value="${escapeAttr(draft.note)}" maxlength="400" placeholder="这份档案是哪段剧情、什么时候的…">
+    </label>
+    <label class="ttpm-check"><input type="checkbox" name="includeSummary"${draft.includeSummary ? ' checked' : ''}> 放入剧情总结</label>
+    <label class="ttpm-field"><span>剧情总结（可修改）</span>
+        <textarea name="archiveSummary" rows="6" placeholder="总结正文…">${escapeHtml(draft.summaryText)}</textarea>
+    </label>
+    <div class="ttpm-field"><span>放入人物（勾选要一起保存的）</span>
+        <div class="ttpm-pick-list">${charPicks || '<span class="ttpm-tip">当前没有可放入的人物。</span>'}</div>
+    </div>
+    <div class="ttpm-editor-actions">
+        <button type="submit" class="ttpm-btn primary">保存档案</button>
+        <button type="button" class="ttpm-btn ghost" data-act="archive-editor-cancel">取消</button>
+    </div>
+</form>`;
+}
+
+function renderArchiveCard(archive) {
+    const active = state.injectedArchiveId === archive.id;
+    const expanded = expandedArchiveId === archive.id;
+    const chars = archive.characters || [];
+    const source = (archive.summary?.text || chars.map(item => item.name).join('、') || '').replace(/\s+/g, ' ').trim();
+    const preview = source.slice(0, 90);
+    return `
+<article class="ttpm-archive">
+    <div class="ttpm-archive-head">
+        <b>${escapeHtml(archive.name)}</b>
+        ${active ? '<span class="ttpm-badge live">AI 引用中</span>' : ''}
+        <span class="ttpm-archive-date">${escapeHtml(formatTime(archive.createdAt))}</span>
+    </div>
+    <div class="ttpm-archive-meta">
+        ${archive.summary ? '<span class="ttpm-badge">含总结</span>' : ''}
+        ${chars.length ? `<span class="ttpm-badge">人物 ${chars.length}</span>` : ''}
+        ${archive.sourceChat ? `<span class="ttpm-badge src">${escapeHtml(archive.sourceChat)}</span>` : ''}
+    </div>
+    ${archive.note ? `<p class="ttpm-notes">${escapeHtml(archive.note)}</p>` : ''}
+    ${preview ? `<p class="ttpm-archive-preview">${escapeHtml(preview)}${source.length > 90 ? '…' : ''}</p>` : ''}
+    <div class="ttpm-archive-actions">
+        <button type="button" class="ttpm-mini" data-act="archive-view" data-id="${archive.id}">${expanded ? '收起' : '查看'}</button>
+        <button type="button" class="ttpm-mini" data-act="archive-inject" data-id="${archive.id}">${active ? '撤回引用' : '后台引用'}</button>
+        <button type="button" class="ttpm-mini" data-act="archive-restore" data-id="${archive.id}">恢复到当前</button>
+        <button type="button" class="ttpm-mini" data-act="archive-edit" data-id="${archive.id}">编辑</button>
+        <button type="button" class="ttpm-mini danger" data-act="archive-delete" data-id="${archive.id}">删除</button>
+    </div>
+    ${expanded ? renderArchiveDetail(archive) : ''}
+</article>`;
+}
+
+function renderArchiveDetail(archive) {
+    const parts = [];
+    if (archive.summary) {
+        parts.push(`<h4>剧情总结</h4><div class="ttpm-summary">${escapeHtml(archive.summary.text)}</div>`);
+    }
+    if (archive.characters.length) {
+        parts.push('<h4>人物</h4>');
+        for (const item of archive.characters) {
+            const meta = [item.category, item.tamed ? '驯服' : ''].filter(Boolean).join('｜');
+            const detail = [item.notes, item.appearance, item.relationship]
+                .map(part => String(part || '').trim())
+                .filter(Boolean)
+                .join('；');
+            parts.push(`<div class="ttpm-archive-char"><b>${escapeHtml(item.name)}</b> <span class="ttpm-badge">${escapeHtml(meta)}</span>${detail ? `<p class="ttpm-notes">${escapeHtml(detail)}</p>` : ''}</div>`);
+        }
+    }
+    return `<div class="ttpm-archive-body">${parts.join('')}</div>`;
+}
+
+function toggleArchiveInjection(id) {
+    const archive = archives.find(item => item.id === id);
+    if (!archive) return;
+    if (state.injectedArchiveId === id) {
+        state.injectedArchiveId = null;
+        clearArchivePrompt();
+        persist();
+        renderArchives();
+        toast('已撤回档案引用');
+        return;
+    }
+    if (typeof ctx?.setExtensionPrompt !== 'function') {
+        toast('当前环境不支持后台注入');
+        return;
+    }
+    state.injectedArchiveId = id;
+    if (applyArchiveInjection()) {
+        persist();
+        renderArchives();
+        toast('AI 已能在后台读这份档案');
+    } else {
+        state.injectedArchiveId = null;
+        persist();
+    }
+}
+
+function applyArchiveInjection(options = {}) {
+    if (!state?.injectedArchiveId) return false;
+    const archive = archives.find(item => item.id === state.injectedArchiveId);
+    if (!archive) {
+        state.injectedArchiveId = null;
+        clearArchivePrompt();
+        persist();
+        return false;
+    }
+    const block = buildArchiveBlock(archive);
+    if (!block) {
+        if (!options.silent) toast('这份档案里还没有可引用的内容');
+        return false;
+    }
+    if (typeof ctx?.setExtensionPrompt !== 'function') {
+        if (!options.silent) toast('当前环境不支持后台注入');
+        return false;
+    }
+    try {
+        ctx.setExtensionPrompt(KEY_ARCHIVE, block, POS_IN_CHAT, 5, false, ROLE_SYSTEM);
+        return true;
+    } catch (error) {
+        console.warn('[plot-memory] inject archive failed', error);
+        if (!options.silent) toast('档案引用失败');
+        return false;
+    }
+}
+
+function clearArchivePrompt() {
+    try {
+        ctx?.setExtensionPrompt?.(KEY_ARCHIVE, '', -1, 0, false, ROLE_SYSTEM);
+    } catch {
+        /* ignore */
+    }
+}
+
+async function restoreArchive(id) {
+    const archive = archives.find(item => item.id === id);
+    if (!archive) return;
+    const ok = await confirmDialog(`恢复档案《${archive.name}》？\n档案里的总结会替换当前总结，人物会合并进当前角色表。`);
+    if (!ok) return;
+    const hadSummaryInjection = Boolean(state.summary?.injected);
+    if (archive.summary?.text) {
+        state.summary = {
+            text: archive.summary.text,
+            at: archive.summary.at || Date.now(),
+            index: archive.summary.index || getMessages().length,
+            injected: false,
+            injectedAt: 0,
+        };
+        if (hadSummaryInjection) {
+            applySummaryInjection(state.summary.text, { silent: true });
+        }
+    }
+    if (archive.characters.length) {
+        state.characters = mergeCharacters(state.characters, archive.characters);
+    }
+    persist();
+    refreshMentions();
+    tab = 'summary';
+    render();
+    toast(`已恢复档案：${archive.name}`);
+}
+
+async function deleteArchive(id) {
+    const archive = archives.find(item => item.id === id);
+    if (!archive) return;
+    const ok = await confirmDialog(`删除档案《${archive.name}》？删除后不能找回。`);
+    if (!ok) return;
+    archives = archives.filter(item => item.id !== id);
+    if (!saveArchives()) {
+        archives = loadArchives();
+        return;
+    }
+    if (state.injectedArchiveId === id) {
+        state.injectedArchiveId = null;
+        clearArchivePrompt();
+        persist();
+    }
+    if (expandedArchiveId === id) expandedArchiveId = null;
+    if (archiveEditor?.draft?.id === id) archiveEditor = null;
+    renderArchives();
+    toast('档案已删除');
+}
+
+async function confirmDialog(text) {
+    try {
+        if (ctx?.callGenericPopup && ctx.POPUP_TYPE) {
+            const result = await ctx.callGenericPopup(text, ctx.POPUP_TYPE.CONFIRM);
+            return result === ctx.POPUP_RESULT?.AFFIRMATIVE;
+        }
+    } catch (error) {
+        console.warn('[plot-memory] popup failed', error);
+    }
+    return window.confirm(text);
 }
 
 /* ------------------------------------------------------------------ *
@@ -792,14 +1209,30 @@ function bindHostEvents() {
         events.on(types.CHAT_CHANGED, async () => {
             clearReminder();
             clearSummaryPrompt();
+            clearArchivePrompt();
             editor = null;
+            archiveEditor = null;
+            expandedArchiveId = null;
             lastReminded = [];
             await loadState();
             if (state.summary?.injected) {
                 applySummaryInjection(state.summary.text, { silent: true });
             }
+            if (state.injectedArchiveId) {
+                applyArchiveInjection({ silent: true });
+            }
             render();
             window.setTimeout(refreshMentions, 400);
+        });
+    }
+
+    if (types.GENERATION_STARTED) {
+        events.on(types.GENERATION_STARTED, () => {
+            // 宿主在聊天重新加载 / 重置消息时可能清空 extension_prompts，
+            // 每次生成前把正在引用的档案补回。
+            if (state?.injectedArchiveId) {
+                applyArchiveInjection({ silent: true });
+            }
         });
     }
 

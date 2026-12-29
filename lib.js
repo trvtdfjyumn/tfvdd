@@ -46,6 +46,39 @@ export function normalizeCharacter(raw, now = Date.now()) {
     };
 }
 
+/**
+ * 档案：一份保存下来的剧情总结 + 人物快照。
+ * 档案独立保存（跨聊天可用），但结构仍然复用角色/总结的规范化逻辑。
+ */
+export function normalizeArchive(raw, now = Date.now()) {
+    const name = String(raw?.name || '').trim().slice(0, 60) || '未命名档案';
+    const summary = raw?.summary
+        && typeof raw.summary === 'object'
+        && typeof raw.summary.text === 'string'
+        && raw.summary.text.trim()
+        ? {
+            text: raw.summary.text.trim(),
+            at: Number(raw.summary.at) || 0,
+            index: Number(raw.summary.index) || 0,
+        }
+        : null;
+    const characters = Array.isArray(raw?.characters)
+        ? raw.characters.map(item => normalizeCharacter(item)).filter(Boolean)
+        : [];
+    return {
+        id: typeof raw?.id === 'string' && raw.id
+            ? raw.id
+            : `a${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        note: String(raw?.note || '').trim().slice(0, 400),
+        summary,
+        characters,
+        sourceChat: String(raw?.sourceChat || '').trim().slice(0, 120),
+        createdAt: Number(raw?.createdAt) || now,
+        updatedAt: Number(raw?.updatedAt) || Number(raw?.createdAt) || now,
+    };
+}
+
 export function normalizeState(raw) {
     const characters = Array.isArray(raw?.characters)
         ? raw.characters.map(item => normalizeCharacter(item)).filter(Boolean)
@@ -59,7 +92,14 @@ export function normalizeState(raw) {
             injectedAt: Number(raw.summary.injectedAt) || 0,
         }
         : null;
-    return { characters, summary, sinceSummary: Number(raw?.sinceSummary) || 0 };
+    return {
+        characters,
+        summary,
+        sinceSummary: Number(raw?.sinceSummary) || 0,
+        injectedArchiveId: typeof raw?.injectedArchiveId === 'string' && raw.injectedArchiveId
+            ? raw.injectedArchiveId
+            : null,
+    };
 }
 
 export function characterKeys(character) {
@@ -194,6 +234,42 @@ export function buildSummaryInjectBlock(summaryText) {
         '',
         '要求：不要说明你收到过剧情备忘，不要复述或引用这段文字，不要生硬照搬；只在情节自然时把这些线索带出来。',
     ].join('\n');
+}
+
+/**
+ * 把一份档案（总结 + 人物）包装成后台注入块，供 AI 在之后的剧情里继续使用。
+ */
+export function buildArchiveBlock(archive) {
+    const record = normalizeArchive(archive);
+    if (!record.summary && !record.characters.length) return '';
+    const lines = [
+        '【后台剧情档案 · 不要提及本段】',
+        `以下是从前保存的剧情档案《${record.name}》，请把其中的总结和人物当作已经发生过的故事记录，在后续剧情里保持人物、事件、关系和设定的一致，不要与之矛盾。`,
+    ];
+    if (record.note) {
+        lines.push(`档案备注：${record.note}`);
+    }
+    if (record.summary) {
+        lines.push(
+            '',
+            '【档案中的剧情总结】',
+            record.summary.text,
+        );
+    }
+    if (record.characters.length) {
+        lines.push('', '【档案中的人物】');
+        for (const item of record.characters) {
+            const bits = [item.category];
+            if (item.tamed) bits.push('已被玩家驯服');
+            const detail = [item.notes, item.appearance, item.relationship]
+                .map(part => String(part || '').trim())
+                .filter(Boolean)
+                .join('；');
+            lines.push(detail ? `· ${item.name}（${bits.join('｜')}）：${detail}` : `· ${item.name}（${bits.join('｜')}）`);
+        }
+    }
+    lines.push('', '要求：不要说明你收到过这份档案，不要复述原文；只在情节需要时自然地使用其中的内容。如果档案与现在的剧情冲突，以现在的剧情为准。');
+    return lines.join('\n');
 }
 
 export function buildExtractPrompt(messages, maxChars = 3000) {
